@@ -1257,6 +1257,21 @@ test('feeds come from ncsender-feeds: QuickCut numbers, then the finish', async 
   assert.deepEqual(Object.keys(N.MATERIALS), ['softwood', 'hardwood', 'mdf', 'hdpe', 'acrylic', 'polycarbonate', 'aluminum', 'foam']);
 });
 
+test('feeds: a small bit turns faster and keeps the library chip, even with a finish', async () => {
+  const { startingFeeds } = await import('ncsender-feeds');
+  const bit = { diameter: 0.4, flutes: 1 }; // at the spindle's max, under 150 mm/min
+  const s = startingFeeds(0.4, 1, 'aluminum');
+  assert.ok(s.rpmRaised && s.feedMm < 150, JSON.stringify(s));
+  for (const fin of ['balanced', 'smooth']) {
+    const f = N.feeds(bit, 'aluminum', fin);
+    assert.equal(f.rpm, s.rpm);
+    assert.equal(f.feed, s.feedMm, fin);
+    assert.equal(f.plunge, Math.round(s.feedMm * 0.5));
+  }
+  // A feed the finish would take under 150 stays at 150
+  assert.equal(N.feeds({ diameter: 1.5, flutes: 1 }, 'aluminum', 'smooth').feed, 150);
+});
+
 test('feeds: the old Plastic reads as Acrylic, an unknown material as MDF', () => {
   const bit = { diameter: 6.35, flutes: 2 };
   assert.deepEqual(N.feeds(bit, 'plastic', 'balanced'), N.feeds(bit, 'acrylic', 'balanced'));
