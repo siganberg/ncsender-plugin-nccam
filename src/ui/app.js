@@ -395,7 +395,9 @@ export function mountApp(root, host, engine) {
     if (again) again.scrollTop = keepTop;
     // - value + buttons on the length fields (wired again for each redraw)
     if (steppers) steppers.unwire();
-    steppers = wireSteppers(root, { selector: 'input[data-unit], input[data-tabcount]', imperial, stepOf: stepSpec });
+    // The part's size fields are labelled X, Y, Z: their buttons say "part X"
+    steppers = wireSteppers(root, { selector: 'input[data-unit], input[data-tabcount]', imperial, stepOf: stepSpec,
+      nameOf: (el) => (el.dataset.size !== undefined ? `part ${'XYZ'[el.dataset.size]}` : '') });
     const slot = root.querySelector('[data-viewer]');
     if (slot) {
       slot.replaceWith(viewer.el);
