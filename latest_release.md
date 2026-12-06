@@ -1,5 +1,7 @@
 ## What's Changed
 
+### ✨ Improvements
+- **Type the number of tabs, tab size and chamfer width.** These fields were only `-` and `+` buttons. They are now fields you can type into (units like `1/8"` or `3mm` work), and the `-`/`+` buttons stay.
+
 ### 🐛 Fixes
-- **3D parts drill their round holes.** A part cut in 3D never looked for holes, so a round hole straight through (a knob's bolt hole) was left to the smaller end mill's cleanup and stayed uncut when no end mill was narrow and long enough, even with a drill of its size in the Tool Library. Such holes are now drilled from the top with that drill.
-- **The 3D switch stays once turned off.** Turning off **Cut curved faces in 3D** on some parts (sloped faces that then read as chamfers) hid the switch, and reopening the part never brought it back. It now stays, to turn 3D back on.
+- **The dialog no longer jumps to the top** when you press `+` on a field in a window short enough to scroll.
