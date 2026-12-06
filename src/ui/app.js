@@ -687,7 +687,7 @@ export function mountApp(root, host, engine) {
   function threeD() {
     // What was asked for (or chosen from the shape), and whether it could be done
     const on = !!S.plan.mode3d, done = !!S.plan.did3d;
-    if (!on && !(S.plan.curved ?? S.plan.analysis.sloped)) return '';
+    if (!(S.plan.offer3d ?? (on || (S.plan.curved ?? S.plan.analysis.sloped)))) return '';
     return `<div class="ncc-op" style="margin-bottom: 10px">
         <div class="ncc-op-icon" style="background: color-mix(in srgb, ${OP_COLORS.finish3d} 16%, transparent); color: ${OP_COLORS.finish3d}">${ICONS.finish3d}</div>
         <div class="ncc-op-text"><div class="ncc-op-title">Cut curved faces in 3D</div><div class="ncc-op-sub">${!on ? 'Off: sloped and curved faces are left square.' : done ? 'Roughed in layers, then a ball end mill follows the surface.' : 'On, but no end mill is long enough: cut in 2.5D for now.'}</div></div>

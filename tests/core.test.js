@@ -469,6 +469,46 @@ test('in 3D, a round hole straight through is drilled when a drill of its size r
   assert.equal(N.simulate(N.toolpaths(p), 0.2).collisions.length, 0);
 });
 
+// A W x W plinth hp high under a 45° frustum hf high up to a T x T top: its
+// slopes are flat, so with 3D off they read as one chamfer band
+function frustum(W = 40, T = 20, hp = 5, hf = 10) {
+  const pos = [], idx = [];
+  const v = (x, y, z) => (pos.push(x, y, z), pos.length / 3 - 1);
+  const o = (W - T) / 2, sq = (a, s, z) => [[a, a], [a + s, a], [a + s, a + s], [a, a + s]].map(([x, y]) => v(x, y, z));
+  const b = sq(0, W, 0), m = sq(0, W, hp), t = sq(o, T, hp + hf);
+  idx.push(b[0], b[2], b[1], b[0], b[3], b[2], t[0], t[1], t[2], t[0], t[2], t[3]);
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    idx.push(b[i], b[j], m[j], b[i], m[j], m[i], m[i], m[j], t[j], m[i], t[j], t[i]);
+  }
+  return { positions: new Float32Array(pos), indices: new Uint32Array(idx) };
+}
+
+test('the 3D switch stays once turned off, to turn it back on', async () => {
+  const mesh = N.orient(frustum(), 'top');
+  const job = N.defaultJob(N.analyze(mesh));
+  assert.equal(N.plan(mesh, BALL, job).mode3d, true);
+  const off = N.plan(mesh, BALL, { ...job, surface3d: false });
+  assert.equal(off.curved, false); // its slopes read as a chamfer now
+  assert.equal(off.offer3d, true);
+  // On but cut in 2.5D (no end mill long enough): still there to turn off
+  const short = N.normalizeTools(LIBRARY.map((t) => ({ ...t, dimensions: { flute_length: 8 } })));
+  const on = N.plan(mesh, short, job);
+  assert.equal(on.mode3d && !on.did3d, true);
+  assert.equal(on.offer3d, true);
+  // A small dome on a big plinth: 2.5D by itself, but curved, so offered
+  const dome = N.orient(domeOnPlinth(6, 4, 90), 'top');
+  const dp = N.plan(dome, BALL, N.defaultJob(N.analyze(dome)));
+  assert.equal(dp.mode3d, false);
+  assert.equal(dp.offer3d, true);
+  // A chamfered plate: 2.5D by itself and no switch, but turned on then off it stays
+  const plate = N.orient(await loadStep('chamfered.step'), 'top');
+  const pj = N.defaultJob(N.analyze(plate));
+  assert.equal(N.plan(plate, BALL, pj).offer3d, false);
+  assert.equal(N.plan(plate, BALL, { ...pj, surface3d: true }).offer3d, true);
+  assert.equal(N.plan(plate, BALL, { ...pj, surface3d: false }).offer3d, true);
+});
+
 // An ellipsoid with semi-axes a, b, c (curved all over), outward triangles.
 function ellipsoid(a, b, c, n = 40, m = 24) {
   const pos = [], idx = [];

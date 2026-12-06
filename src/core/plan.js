@@ -752,7 +752,10 @@ export function plan(mesh, tools, job, limits = {}) {
     // The part's top on a grid fine enough for the finishing tool
     if (op.kind === 'finish3d') op.surface = surfaceGrid(mesh, stock, Math.min(0.2, op.tool.diameter / 16));
   }
-  return { analysis, stock, zero: zeroPoint(stock, job.zero), ops: order(ops), warnings, job, mode3d: use3d, did3d, curved };
+  // The 3D switch: shown while there is something to cut in 3D, and kept
+  // once turned off (off, the slopes can all read as chamfers)
+  const offer3d = use3d || curved || job.surface3d === false;
+  return { analysis, stock, zero: zeroPoint(stock, job.zero), ops: order(ops), warnings, job, mode3d: use3d, did3d, curved, offer3d };
 }
 
 // Flatten first and cut out last. In between, an operation waits for any
