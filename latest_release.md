@@ -1,7 +1,5 @@
 ## What's Changed
 
-### ✨ New Features
-- **Drill pilot holes when it's faster.** For round holes an end mill would spiral, ncCAM now times a second way: a drill from your Tool Library takes the middle, then an end mill drops into the pilot and bores the hole to size. It's used only when it's at least 10 % faster, counting 30 s for each extra tool change, and the drill step says how much time it saves. Turn it off with **Drill pilot holes when it's faster** in Operations.
-
 ### 🐛 Fixes
-- **A laser module is never picked to cut.** A laser filed in the Tool Library as a flat end mill, or with "laser" in its name, looked long enough for any hole.
+- **3D parts drill their round holes.** A part cut in 3D never looked for holes, so a round hole straight through (a knob's bolt hole) was left to the smaller end mill's cleanup and stayed uncut when no end mill was narrow and long enough, even with a drill of its size in the Tool Library. Such holes are now drilled from the top with that drill.
+- **The 3D switch stays once turned off.** Turning off **Cut curved faces in 3D** on some parts (sloped faces that then read as chamfers) hid the switch, and reopening the part never brought it back. It now stays, to turn 3D back on.
