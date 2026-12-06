@@ -420,6 +420,55 @@ test('a chamfer or two is still 2.5D; the choice can be forced either way', asyn
   assert.ok(!N.plan(dome, BALL, { ...N.defaultJob(N.analyze(dome)), surface3d: false }).ops.some((o) => o.kind === 'rough3d'));
 });
 
+// A W x W plinth hp high under a 45° frustum hf high up to a T x T top,
+// with a round hole d across straight through its middle
+function frustumWithHole(d = 4, W = 40, T = 20, hp = 5, hf = 10, n = 48) {
+  const pos = [], idx = [];
+  const v = (x, y, z) => (pos.push(x, y, z), pos.length / 3 - 1);
+  const c = W / 2, top = hp + hf;
+  const ring = (s, z) => Array.from({ length: n }, (_, i) => {
+    const t = (i / n) * 2 * Math.PI, k = s / 2 / Math.max(Math.abs(Math.cos(t)), Math.abs(Math.sin(t)));
+    return v(c + k * Math.cos(t), c + k * Math.sin(t), z);
+  });
+  const circle = (z) => Array.from({ length: n }, (_, i) => v(c + (d / 2) * Math.cos((i / n) * 2 * Math.PI), c + (d / 2) * Math.sin((i / n) * 2 * Math.PI), z));
+  const b0 = ring(W, 0), b1 = ring(W, hp), t1 = ring(T, top), h0 = circle(0), h1 = circle(top);
+  // Both rings counterclockwise; up: a -> b out faces up, a -> b up faces in
+  const band = (a, b, up) => { for (let i = 0; i < n; i++) { const j = (i + 1) % n; if (up) idx.push(a[i], b[i], b[j], a[i], b[j], a[j]); else idx.push(a[i], b[j], b[i], a[i], a[j], b[j]); } };
+  band(h1, t1, true); // top, around the hole
+  band(h0, b0, false); // bottom
+  band(t1, b1, true); // the slopes, out and down
+  band(b0, b1, false); // the plinth's walls
+  band(h0, h1, true); // the hole's wall, facing in
+  return { positions: new Float32Array(pos), indices: new Uint32Array(idx) };
+}
+
+test('in 3D, a round hole straight through is drilled when a drill of its size reaches', () => {
+  const mesh = N.orient(frustumWithHole(), 'top');
+  assert.ok(N.meshVolume(mesh) > 0);
+  const job = N.defaultJob(N.analyze(mesh));
+  const ball = { id: 9, toolId: 9, toolNumber: 4, name: '1/4" Ball End Mill', type: 'ball', diameter: 6.35, dimensions: { flute_length: 25 } };
+  const drill4 = { id: 11, toolId: 11, toolNumber: 6, name: '4mm Drill', type: 'drill', diameter: 4, dimensions: { flute_length: 30 } };
+  const p = N.plan(mesh, N.normalizeTools([...LIBRARY, ball, drill4]), job);
+  assert.equal(p.did3d, true);
+  const drills = p.ops.filter((o) => o.kind === 'drill');
+  assert.equal(drills.length, 1);
+  assert.equal(drills[0].tool.name, '4mm Drill');
+  assert.equal(drills[0].centers.length, 1);
+  const b = N.meshBounds(mesh);
+  assert.ok(Math.hypot(drills[0].centers[0].x - (b.min[0] + b.max[0]) / 2, drills[0].centers[0].y - (b.min[1] + b.max[1]) / 2) < 0.05);
+  assert.equal(drills[0].zTop, p.analysis.top);
+  assert.equal(drills[0].zBottom, -job.throughDepth);
+  // Not left to a smaller end mill, nor said to stay uncut
+  assert.ok(!p.warnings.some((w) => w.kind === 'notool' || w.kind === 'corners'), p.warnings.map((w) => w.text).join(' / '));
+  assert.ok(!p.ops.some((o) => o.kind === 'rest3d'));
+  // Without that drill, as before: the hole stays uncut, and says so
+  const q = N.plan(mesh, N.normalizeTools([...LIBRARY, ball]), job);
+  assert.ok(!q.ops.some((o) => o.kind === 'drill'));
+  assert.ok(q.warnings.some((w) => w.kind === 'notool'));
+  // The drill's paths stay clear of the part
+  assert.equal(N.simulate(N.toolpaths(p), 0.2).collisions.length, 0);
+});
+
 // An ellipsoid with semi-axes a, b, c (curved all over), outward triangles.
 function ellipsoid(a, b, c, n = 40, m = 24) {
   const pos = [], idx = [];

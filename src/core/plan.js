@@ -236,6 +236,8 @@ export function plan(mesh, tools, job, limits = {}) {
     // first open at this height (a mesh that isn't closed, or rounding) had
     // nothing above it cut: it is `fresh`, cut from the top.
     const layers = [];
+    // Round openings at each height, top down, for the holes drilled below
+    const rounds = [];
     let zFrom = analysis.top, prev = null;
     for (const z of zs) {
       // At the bottom only openings through the part; the cut-out does the rest
@@ -250,11 +252,42 @@ export function plan(mesh, tools, job, limits = {}) {
       // roughing); region, simplified, for the clearing that leaves ALLOW_3D
       const layer = { zFrom, z: bottom ? -job.throughDepth : z, at: { z, prevZ: prev ? zFrom : null, bottom }, exact: region, region: C.simplify(region, SIMPLIFY_3D), fresh: C.area(fresh) >= TINY && C.offset(fresh, -0.5).length ? C.simplify(fresh, SIMPLIFY_3D) : [] };
       if (C.area(region) >= TINY || layer.fresh.length) layers.push(layer);
+      rounds.push({ bottom, circles: C.regions(open).map(asCircle).filter(Boolean) });
       prev = open;
       zFrom = z;
     }
     if (!layers.length) return false;
     const ridge = RIDGE_3D[job.finish] ?? RIDGE_3D.balanced;
+    // Round holes straight through (the same circle at every height from
+    // where it opens down to the bottom) are drilled when a drill of their
+    // size reaches: an end mill clearing them layer by layer is slow, and
+    // too wide for most. A hole open at one height has nothing over it
+    // (sections hold everything above), so the drill starts at the top.
+    const drilled = [];
+    {
+      const runs = [];
+      for (const [k, r] of rounds.entries()) {
+        for (const c of r.circles) {
+          const run = runs.find((h) => h.last === k - 1 && sameD(h.d, c.d) && Math.hypot(h.x - c.x, h.y - c.y) < 0.05);
+          if (run) run.last = k; else runs.push({ ...c, last: k });
+        }
+      }
+      const through = runs.filter((h) => h.last === rounds.length - 1 && rounds[h.last].bottom);
+      const groups = new Map();
+      for (const h of through) {
+        const drill = drills.find((t) => sameD(t.diameter, h.d) && fluteOk(t, depth));
+        if (!drill) continue;
+        const key = `${fmt(h.d)}|${drill.id}`;
+        if (!groups.has(key)) groups.set(key, { d: h.d, drill, centers: [] });
+        groups.get(key).centers.push(h);
+      }
+      for (const g of groups.values()) {
+        const n = g.centers.length;
+        add({ kind: 'drill', label: n > 1 ? `Drill ${n} holes` : 'Drill the hole', tool: take(g.drill), zTop: analysis.top, zBottom: -job.throughDepth, centers: g.centers.map(({ x, y, d }) => ({ x, y, d })), detail: `Ø${L(g.d)} through` });
+        for (const c of g.centers) drilled.push(circleLoop({ x: c.x, y: c.y, d: c.d + 0.2 }));
+      }
+    }
+    const drilledKey = drilled.map((l) => `${fmt(l[0][0])},${fmt(l[0][1])}`).join(';');
     const r3 = add({ id: 'rough3d', kind: 'rough3d', label: 'Rough the 3D shape', tool: take(rough), zTop: analysis.top, zBottom: layers[layers.length - 1].z, region: ring, layers, allowance: ALLOW_3D, detail: `${layers.length} layers · ${L(ALLOW_3D)} left` });
     // What the roughing end mill can't get into (holes, slots, tight
     // corners): a smaller one clears it, layer by layer, to the wall
@@ -266,18 +299,22 @@ export function plan(mesh, tools, job, limits = {}) {
     // the same narrow places, so a new finishing tool, option or stock plans
     // again in moments
     const at = (l) => `${l.at.prevZ}|${l.at.z}|${l.at.bottom}|${ringW}`;
-    const narrow = layers.map((l) => keep(`narrow|${at(l)}|${rr}`, () => {
-      const inner = C.offset(l.exact, -ALLOW_3D);
-      const bits = C.cleanLoops(C.difference(inner, opened(inner, rr)), TINY);
-      return C.regions(bits).filter((g) => C.offset(g, -NARROW_3D / 2).length).flat();
-    }));
+    const narrow = layers.map((l) => {
+      const all = keep(`narrow|${at(l)}|${rr}`, () => {
+        const inner = C.offset(l.exact, -ALLOW_3D);
+        const bits = C.cleanLoops(C.difference(inner, opened(inner, rr)), TINY);
+        return C.regions(bits).filter((g) => C.offset(g, -NARROW_3D / 2).length).flat();
+      });
+      // Less the drilled holes: the drill clears them top to bottom
+      return drilled.length && all.length ? C.cleanLoops(C.difference(all, drilled), TINY) : all;
+    });
     let after = r3.id;
     if (narrow.some((x) => C.area(x) >= TINY)) {
       const smaller = flats.filter((t) => t.diameter < rough.diameter - 1e-6 && fits(t));
       // What a tool leaves of the narrow places, clearing each layer to the wall
       // Kept with the part per tool (the pick and the warning below ask for
       // the same one): on a detailed part each opens every layer's outline
-      const leftBy = (t) => layers.map((l, k) => (C.area(narrow[k]) >= TINY ? keep(`left|${at(l)}|${rr}|${t.diameter}`, () => C.cleanLoops(C.difference(narrow[k], opened(l.region, t.diameter / 2)), TINY)) : [])).flat();
+      const leftBy = (t) => layers.map((l, k) => (C.area(narrow[k]) >= TINY ? keep(`left|${at(l)}|${rr}|${t.diameter}|${drilledKey}`, () => C.cleanLoops(C.difference(narrow[k], opened(l.region, t.diameter / 2)), TINY)) : [])).flat();
       // The largest that leaves a quarter or less, else the smallest
       const base = C.area(narrow.flat());
       const small = smaller.find((t) => C.area(leftBy(t)) <= base * 0.25) || smaller[smaller.length - 1];
@@ -287,7 +324,7 @@ export function plan(mesh, tools, job, limits = {}) {
         // every bump of the mesh, and growing that by millimetres at once is
         // slow (a detailed STL: 38 s); growing a little first smooths the
         // bumps, and two steps make the same shape. Kept with the part.
-        const around = (l, k) => keep(`around|${at(l)}|${rr}|${sr}`, () => C.offset(C.offset(narrow[k], 0.2), 2 * sr + 0.3));
+        const around = (l, k) => keep(`around|${at(l)}|${rr}|${sr}|${drilledKey}`, () => C.offset(C.offset(narrow[k], 0.2), 2 * sr + 0.3));
         const rest = layers.map((l, k) => ({ zFrom: l.zFrom, z: l.z, region: C.area(narrow[k]) >= TINY ? C.intersection(l.exact, around(l, k)) : [] })).filter((l) => l.region.length);
         after = add({ kind: 'rest3d', label: 'Clear where the big end mill can\u2019t reach', tool: take(small), zTop: analysis.top, zBottom: rest[rest.length - 1].z, region: C.union(rest.flatMap((l) => l.region)), layers: rest, after: r3.id, detail: `${rest.length} layers · holes, slots, corners` }).id;
       }
