@@ -1,6 +1,6 @@
 # ncCAM
 
-An ncSender plugin that turns a STEP part into G-code.
+An ncSender plugin that turns a 3D part (STEP, STL, 3MF) or a drawing (SVG, DXF) into G-code.
 
 1. **Model**: open a `.step`/`.stp` file and pick the side that faces up (or click a face).
    ncCAM finds the pockets, holes, steps and outline.
@@ -15,6 +15,24 @@ An ncSender plugin that turns a STEP part into G-code.
 Length fields take any unit, whatever the machine uses: `1/4"`, `6mm`, `1-1/2 in`,
 or a sum like `12mm+1/4"` ([ncsender-unit-input](https://github.com/tmuka/ncsender-unit-input)).
 Up/Down step the value (Shift 10, Alt 0.1).
+
+## Drawings (SVG, DXF)
+
+Open an `.svg` or `.dxf` and the wizard becomes **Drawing → Stock & Zero → Trace →
+Preview & Load**. The tool follows every line, centred on it, to the depth you set:
+engraving, scoring, V-grooves, pen and drag-knife work. Pick any V-bit, end mill,
+ball end mill, pen or drag knife from the Tool Library.
+
+- SVG: paths, rectangles, circles, ellipses, lines, polylines, polygons, groups,
+  transforms and `<use>`. Sized from `width`/`height` and the `viewBox` (else 96 px
+  per inch). Text and pictures aren't traced: convert text to paths first.
+- DXF (ASCII): lines, polylines (with arcs), circles, arcs, ellipses, splines and
+  blocks. Units from `$INSUNITS`, else millimetres. Lines that meet end to end are
+  joined so the tool doesn't lift between them.
+- The stock is the drawing's own size by default, so zero is on the drawing's
+  edge; switch that off to type the board's size and the drawing sits in the middle.
+
+Filling shapes (pockets) and cutting them out from a drawing aren't done yet.
 
 ## What it cuts
 

@@ -21,6 +21,18 @@ export function createEngine() {
   const resized = () => {
     raw = size.every((v, i) => Math.abs(v - I3[i]) < 1e-12) ? source : { ...source, ...N.transformMesh(source, size) };
   };
+  // A drawing (SVG, DXF) as it sits now: resized and turned like a part,
+  // seen from above (a turn over mirrors it)
+  let placed = null;
+  const flat = () => {
+    const m = mul(rot, size);
+    return (placed ||= N.placeDrawing(source.drawing, [m[0], m[1], m[3], m[4]]));
+  };
+  const drawingInfo = () => {
+    const d = flat(), s = source.drawing.size;
+    return { drawing: true, solids: 0, size: [d.size[0], d.size[1], 0], fileSize: [s[0], s[1], 0], mesh: source.drawing.kind, unitless: source.drawing.unitless, scale: size, sides: null, best: 'top' };
+  };
+  const drawingShown = () => ({ drawing: { paths: flat().paths, size: flat().size }, analysis: N.drawingAnalysis(flat()), rot, scale: size });
   const info = () => ({ solids: raw.solids, size: N.meshBounds(raw).size, fileSize: N.meshBounds(source).size, mesh: source.mesh, scale: size, ...N.sides(raw) });
   const shown = () => ({ positions: Float32Array.from(part.positions), indices: part.indices.slice(), faces: part.faces, analysis: N.analyze(part), rot, scale: size });
 
@@ -29,6 +41,13 @@ export function createEngine() {
 
     // name picks the reader (.stl, .3mf, else STEP); scale: see asMatrix
     async load({ bytes, name = '', scale }) {
+      const drawing = N.drawingFromFile(bytes, name);
+      placed = null; part = null; raw = null;
+      if (drawing) {
+        source = { drawing };
+        size = asMatrix(scale); rot = I3.slice();
+        return drawingInfo();
+      }
       source = await N.meshFromFile(bytes, name);
       if (source) source.mesh = /\.stl$/i.test(name) ? 'stl' : '3mf';
       // A mesh saved as STEP reads in JS in a moment; CAD solids go to OCCT
@@ -52,6 +71,7 @@ export function createEngine() {
         if (!by.every((v) => v > 0)) throw new Error('A size must be more than 0.');
         size = mul(mul(transpose(rot), mul([by[0], 0, 0, 0, by[1], 0, 0, 0, by[2]], rot)), size);
       } else size = asMatrix(scale);
+      if (source.drawing) { placed = null; return { ...drawingInfo(), ...drawingShown() }; }
       resized();
       if (part) part = N.transformMesh(raw, rot);
       return { ...info(), ...(part ? shown() : {}) };
@@ -60,6 +80,8 @@ export function createEngine() {
     // up: a side name, a direction (from a clicked face), or { rot }: a turn
     // from the file's axes
     async orient({ up }) {
+      // A drawing has one side: only a kept turn (a saved one) applies
+      if (source.drawing) { rot = up?.rot ? up.rot.slice() : I3.slice(); placed = null; return drawingShown(); }
       if (up?.rot) { rot = up.rot.slice(); part = N.transformMesh(raw, rot); }
       else { rot = N.rotationToUp(typeof up === 'string' ? N.UP_DIRECTIONS[up] : up); part = N.transformMesh(raw, rot); }
       return shown();
@@ -67,6 +89,7 @@ export function createEngine() {
 
     // A clicked face of the part as it is now goes on top
     async tilt({ normal }) {
+      if (source.drawing) return drawingShown();
       const r = N.rotationToUp(normal);
       rot = mul(r, rot);
       part = N.transformMesh(part, r);
@@ -78,18 +101,19 @@ export function createEngine() {
     async turn({ how }) {
       const r = how === 'over' ? [1, 0, 0, 0, -1, 0, 0, 0, -1] : [-1, 0, 0, 0, -1, 0, 0, 0, 1];
       rot = mul(r, rot);
+      if (source.drawing) { placed = null; return drawingShown(); }
       part = N.transformMesh(part, r);
       return shown();
     },
 
     async plan({ tools, job, limits, paths, gcodeOptions, timing }) {
-      const p = N.plan(part, tools, job, limits);
+      const p = source.drawing ? N.planDrawing({ ...flat(), notes: source.drawing.notes }, tools, job, limits) : N.plan(part, tools, job, limits);
       if (paths) N.toolpaths(p);
       const seconds = paths ? N.runTime(p, timing) : 0;
       const gcode = paths ? N.gcode(p, gcodeOptions) : '';
       // Rapids into material, checked here (a worker) and not on the page
       const collisions = paths ? N.simulate(p, N.HeightMap.cellFor(p.stock, 300 * 300)).collisions.map((c) => ({ op: c.op, at: c.at })) : [];
-      for (const op of p.ops) delete op.surface; // the height grid stays here
+      for (const op of p.ops) { delete op.surface; delete op.lines; } // the height grid and the drawing's lines stay here
       // Moves go back packed: x, y, z, feed (0 for a rapid)
       for (const op of p.ops) {
         if (!op.moves) continue;

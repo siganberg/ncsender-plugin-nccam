@@ -448,6 +448,43 @@ function drill(path, centers, fd, zTop, zBottom, d) {
   }
 }
 
+// Follows each line with the tool's centre on it, a pass per depth level.
+// A closed line goes round at each depth; an open one goes there and back.
+// The next line is the one that starts nearest (an open line from either
+// end), so the tool travels little between them.
+const ORDER_MAX = 8000; // more lines than this are cut in the file's order
+function trace(path, lines, fd, zTop, zBottom) {
+  const levels = depthLevels(zTop, zBottom, fd.stepdown);
+  const left = lines.slice();
+  let at = path.at ? [path.at.x, path.at.y] : [0, 0];
+  while (left.length) {
+    let best = 0, flip = false;
+    if (left.length <= ORDER_MAX) {
+      let bd = Infinity;
+      for (let i = 0; i < left.length; i++) {
+        const p = left[i].pts, a = p[0], b = p[p.length - 1];
+        const da = (a[0] - at[0]) ** 2 + (a[1] - at[1]) ** 2;
+        if (da < bd) { bd = da; best = i; flip = false; }
+        if (left[i].closed) continue;
+        const db = (b[0] - at[0]) ** 2 + (b[1] - at[1]) ** 2;
+        if (db < bd) { bd = db; best = i; flip = true; }
+      }
+    }
+    const line = left[best];
+    left[best] = left[left.length - 1]; left.pop();
+    let pts = flip ? line.pts.slice().reverse() : line.pts;
+    path.goTo(pts[0][0], pts[0][1], zTop);
+    for (const z of levels) {
+      path.feed(pts[0][0], pts[0][1], z, fd.plunge);
+      for (let i = 1; i < pts.length; i++) path.feed(pts[i][0], pts[i][1], z, fd.feed);
+      if (line.closed) path.feed(pts[0][0], pts[0][1], z, fd.feed);
+      else if (levels.length > 1) pts = pts.slice().reverse();
+    }
+    path.retract();
+    at = [path.at.x, path.at.y];
+  }
+}
+
 // Tabs at even spacing; their edges are where the tool's center lifts.
 function makeTabs(length, job, r, zPartBottom) {
   const count = Math.max(0, Math.round(job.tabs.count));
@@ -955,6 +992,7 @@ export function toolpaths(p) {
       }
       case 'finish3d': surface3d(path, op.surface, op.tool, fd, op.ridge, 0, op.left ?? LAYER_LEFT, op.steep !== false); break;
       case 'drill': drill(path, op.centers, fd, zTop, op.zBottom, op.tool.diameter); break;
+      case 'trace': trace(path, op.lines, fd, zTop, op.zBottom); break;
       case 'thread': threads(path, op, fd, p.job.finish); break;
       case 'cutout': cutout(path, op.region, r, fd, zTop, op.zBottom, p.job, allowance); break;
       // Edges on the model's top stand on any stock left above it (no

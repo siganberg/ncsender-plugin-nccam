@@ -6,6 +6,9 @@ import * as store from './store.js';
 import { wireUnitFields, wireSteppers, textToMm, formatMm } from 'ncsender-unit-input';
 
 const STEPS = ['Model', 'Stock & Zero', 'Operations', 'Preview & Load'];
+// A drawing (SVG, DXF) has its own flow: no side to pick, one operation
+const DRAWING_STEPS = ['Drawing', 'Stock & Zero', 'Trace', 'Preview & Load'];
+const FILES = '.step,.stp,.stl,.3mf,.svg,.dxf,.STEP,.STP,.STL,.3MF,.SVG,.DXF';
 const SIDES = [['top', 'Top'], ['bottom', 'Bottom'], ['front', 'Front'], ['back', 'Back'], ['left', 'Left'], ['right', 'Right']];
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -39,6 +42,7 @@ const ICONS = {
   thread: svg('<path d="M8 4h8M8 8l8-2M8 12l8-2M8 16l8-2M8 20h8M8 4v16M16 4v16"/>'),
   chamfer: svg('<path d="M4 20V9l5-5h11v16z"/><path d="M9 4v5H4" stroke-dasharray="2 2"/>'),
   rest3d: svg('<path d="M3 19h4v-4h3v-4h4v4h3v4h4"/><circle cx="12" cy="17" r="1.5"/>'),
+  trace: svg('<path d="M4 18c2-9 5-12 8-6s5 4 8-6"/>'),
 };
 
 const SIDE_ICONS = {
@@ -78,6 +82,8 @@ export function mountApp(root, host, engine) {
     step: 1, maxStep: 1,
     fileName: '', loading: '', error: '',
     up: 'top', analysis: null, part: null,
+    // A drawing's lines as they sit now ({ paths, size }); null for a 3D part
+    drawing: null,
     // Size: scale in the file's X, Y, Z; lock keeps them together
     scale: null, rot: null, lock: true, fileSize: null, meshKind: null,
     tools: [], numbering: 'slot', safeZ: null, safeZCommand: false, connected: false, units: 'mm',
@@ -141,6 +147,9 @@ export function mountApp(root, host, engine) {
     const seq = ++loadSeq, gone = () => seq !== loadSeq;
     const name = last ? last.name : file.name;
     S.fileName = name; S.loading = `Reading ${name}…`; S.error = ''; S.plan = null; S.result = null; S.analysis = null; S.part = null;
+    // Nothing of the file before is shown while this one is read
+    const wasDrawing = !!S.drawing;
+    S.drawing = null;
     S.step = 1; S.maxStep = 1;
     render();
     try {
@@ -157,7 +166,9 @@ export function mountApp(root, host, engine) {
       S.lock = last?.lock ?? true;
       const info = await engine('load', { bytes, name, scale: last?.scale }, [bytes]);
       if (gone()) return;
-      S.sides = info.sides; S.fileSize = info.fileSize; S.meshKind = info.mesh || null; S.scale = info.scale;
+      S.sides = info.sides; S.fileSize = info.fileSize; S.meshKind = info.mesh || null; S.scale = info.scale; S.unitless = !!info.unitless;
+      // A drawing after a part (or a part after a drawing): none of the job carries over
+      if (!!info.drawing !== wasDrawing) S.job = null;
       if (last?.upPath?.length) {
         S.job = null;
         for (const up of last.upPath) { await orient(up, true); if (gone()) return; }
@@ -182,17 +193,16 @@ export function mountApp(root, host, engine) {
   let sizing = Promise.resolve();
   function rescale(change) {
     sizing = sizing.then(async () => {
-      S.loading = 'Resizing the part\u2026'; render();
+      S.loading = `Resizing the ${S.drawing ? 'drawing' : 'part'}\u2026`; render();
       try {
         const r = await engine('rescale', change);
         S.sides = r.sides; S.scale = r.scale; S.rot = r.rot;
-        S.part = { positions: r.positions, indices: r.indices };
-        S.analysis = r.analysis;
+        takeShown(r);
         // A clicked face's direction changes with an uneven resize: keep how
         // the part sits now instead of the clicks that got it there
         if ((S.upPath || []).some((u) => Array.isArray(u) || u?.rot)) S.upPath = [{ rot: r.rot }];
         const keep = S.job;
-        S.job = { ...N.defaultJob(S.analysis), ...keep, stock: keep.stock.fit ? N.defaultJob(S.analysis).stock : keep.stock };
+        S.job = { ...N.defaultJob(S.analysis), ...keep, stock: keep.stock.fit ? { ...N.defaultJob(S.analysis).stock, ...(S.drawing ? { thickness: keep.stock.thickness } : {}) } : keep.stock };
         S.result = null; S.maxStep = Math.min(S.maxStep, 3);
         await replan();
         remember();
@@ -221,14 +231,32 @@ export function mountApp(root, host, engine) {
     else if (up?.rot) S.up = S.up || 'custom';
     else S.up = Array.isArray(up) ? 'custom' : up;
     S.upPath = turn || Array.isArray(up) ? [...(S.upPath || []), up] : [up];
-    if (replaying) { S.part = { positions: r.positions, indices: r.indices }; S.analysis = r.analysis; S.loading = ''; return; }
-    S.part = { positions: r.positions, indices: r.indices };
-    S.analysis = r.analysis;
+    takeShown(r);
+    if (replaying) { S.loading = ''; return; }
     const keep = S.job;
     S.job = N.defaultJob(r.analysis);
-    if (keep) Object.assign(S.job, { material: keep.material, finish: keep.finish, zero: keep.zero, tabs: keep.tabs, chamfer: keep.chamfer, drillPilots: keep.drillPilots, stock: { ...S.job.stock, fit: keep.stock.fit, margin: keep.stock.margin, extraTop: keep.stock.extraTop } });
+    // A drawing turned is the same job: its depth, bit and stock stay
+    if (keep && S.drawing) Object.assign(S.job, { ...keep, stock: keep.stock.fit ? { ...S.job.stock, thickness: keep.stock.thickness } : keep.stock });
+    else if (keep) Object.assign(S.job, { material: keep.material, finish: keep.finish, zero: keep.zero, tabs: keep.tabs, chamfer: keep.chamfer, drillPilots: keep.drillPilots, stock: { ...S.job.stock, fit: keep.stock.fit, margin: keep.stock.margin, extraTop: keep.stock.extraTop } });
     S.loading = '';
     return replan();
+  }
+
+  // What the engine shows of the file as it sits now: a part's mesh, or a
+  // drawing's lines (its board for the view is made here, see syncSheet)
+  function takeShown(r) {
+    if (r.drawing) { S.drawing = r.drawing; S.part = null; S.analysis = r.analysis; syncSheet(); return; }
+    S.drawing = null;
+    S.part = { positions: r.positions, indices: r.indices };
+    S.analysis = r.analysis;
+  }
+  // A drawing is shown on a board as thick as the stock
+  function syncSheet() {
+    if (!S.drawing) return;
+    const T = Math.max(0.1, S.job?.stock?.thickness || N.TRACE.thickness), [w, d] = S.drawing.size;
+    if (S.part && S.analysis.size[2] === T) return;
+    S.analysis = { ...S.analysis, size: [w, d, T], top: T };
+    S.part = N.sheetMesh(w, d, T);
   }
 
   // An axis arrow on Where is zero: X or Y turns the part half a turn on the
@@ -250,6 +278,7 @@ export function mountApp(root, host, engine) {
   }
 
   async function replan(paths = false) {
+    syncSheet();
     if (!S.part) return;
     const seq = ++planSeq;
     S.planning = true;
@@ -354,6 +383,10 @@ export function mountApp(root, host, engine) {
     if (el.dataset.tabcount !== undefined) return { step: 1, min: 1, max: 12 };
     if (el.dataset.tabsize) return imp ? { step: 0.02, min: 0.02, max: 0.4 } : { step: 0.5, min: 0.5, max: 10 };
     if (el.dataset.chamfersize !== undefined) return imp ? { step: 0.02, min: 0.02, max: 0.236 } : { step: 0.5, min: 0.5, max: 6 };
+    if (el.dataset.traceDepth !== undefined) return imp ? { step: 0.005, min: 0.005, max: 1 } : { step: 0.1, min: 0.1, max: 25 };
+    if (el.dataset.traceSet === 'feed' || el.dataset.traceSet === 'plunge') return imp ? { step: 5, min: 1 } : { step: 100, min: 10 };
+    if (el.dataset.traceSet === 'stepdown') return imp ? { step: 0.005, min: 0.005, max: 1 } : { step: 0.1, min: 0.1, max: 25 };
+    if (el.dataset.traceRpm !== undefined) return { step: 500, min: 0 };
     return { step: imp ? 0.0625 : 1, min: 0 };
   };
   function render() {
@@ -366,17 +399,23 @@ export function mountApp(root, host, engine) {
     const bodyTop = body && root.dataset.step === String(S.step) ? body.scrollTop : 0;
     root.dataset.step = S.step;
     const step = S.step;
-    const lede = [
-      'Drop a STEP, STL or 3MF file. ncCAM finds the pockets, holes and outline for you.',
+    const dw = !!S.drawing;
+    const lede = (dw ? [
+      'The tool follows every line of the drawing, centred on it.',
+      'Pick the material and how thick it is. ncCAM sets the speeds and feeds.',
+      'Pick the bit and how deep the lines go.',
+      'Watch the cut play through. When it looks right, load it.',
+    ] : [
+      'Drop a 3D part (STEP, STL, 3MF) or a drawing (SVG, DXF). ncCAM finds what to cut for you.',
       'Pick the material. ncCAM sets the speeds, feeds and depth of each pass.',
       'Tools are picked from your Tool Library. Change any of them, or just continue.',
       'Watch the cut play through. When it looks right, load it.',
-    ][step - 1];
-    const title = [S.part ? 'Your part' : 'Open your part', 'What are you cutting it from?', 'Here’s the plan', S.simChecks && !S.simChecks.ok ? 'Check the warnings' : 'Ready to cut'][step - 1];
+    ])[step - 1];
+    const title = [dw ? 'Your drawing' : S.part ? 'Your part' : 'Open your part', dw ? 'What are you cutting it on?' : 'What are you cutting it from?', dw ? 'Trace the lines' : 'Here’s the plan', S.simChecks && !S.simChecks.ok ? 'Check the warnings' : 'Ready to cut'][step - 1];
     root.innerHTML = `
       <nav class="ncc-rail" aria-label="Steps">
-        <div class="ncc-rail-head"><div class="ncc-eyebrow">Plugin</div><div class="ncc-rail-title">ncCAM<span class="ncc-beta">Beta</span></div><div class="ncc-rail-sub">STEP, STL or 3MF to G-code</div></div>
-        <div class="ncc-steps">${STEPS.map((name, i) => {
+        <div class="ncc-rail-head"><div class="ncc-eyebrow">Plugin</div><div class="ncc-rail-title">ncCAM<span class="ncc-beta">Beta</span></div><div class="ncc-rail-sub">3D parts and drawings to G-code</div></div>
+        <div class="ncc-steps">${(dw ? DRAWING_STEPS : STEPS).map((name, i) => {
           const n = i + 1, cls = n === step ? 'on' : n < S.maxStep || (n < step) ? 'done' : '';
           return `<button class="ncc-step ${cls}" type="button" data-go="${n}" ${n <= S.maxStep ? '' : 'disabled'}><span class="ncc-num">${cls === 'done' ? '✓' : n}</span>${esc(name)}</button>`;
         }).join('')}</div>
@@ -395,7 +434,7 @@ export function mountApp(root, host, engine) {
     if (again) again.scrollTop = keepTop;
     // - value + buttons on the length fields (wired again for each redraw)
     if (steppers) steppers.unwire();
-    steppers = wireSteppers(root, { selector: 'input[data-unit], input[data-tabcount]', imperial, stepOf: stepSpec });
+    steppers = wireSteppers(root, { selector: 'input[data-unit], input[data-tabcount], input[data-trace-rpm]', imperial, stepOf: stepSpec });
     const slot = root.querySelector('[data-viewer]');
     if (slot) {
       slot.replaceWith(viewer.el);
@@ -416,7 +455,7 @@ export function mountApp(root, host, engine) {
   function footer() {
     const back = `<button class="ncc-back" type="button" data-go="${S.step - 1}" ${S.step > 1 ? '' : 'disabled'}>Back</button>`;
     if (S.step === 1) return `${back}<button class="ncc-next" type="button" data-go="2" ${S.plan && S.plan.ops.length && !S.loading ? '' : 'disabled'}>Next: Stock ${ICONS.next}</button>`;
-    if (S.step === 2) return `${back}<button class="ncc-next" type="button" data-go="3">Next: Operations ${ICONS.next}</button>`;
+    if (S.step === 2) return `${back}<button class="ncc-next" type="button" data-go="3">Next: ${S.drawing ? 'Trace' : 'Operations'} ${ICONS.next}</button>`;
     if (S.step === 3) {
       const any = S.plan && S.plan.ops.some((o) => o.enabled);
       return `${back}<button class="ncc-next" type="button" data-go="4" ${any && !S.planning ? '' : 'disabled'}>Make toolpaths ${ICONS.next}</button>`;
@@ -430,9 +469,9 @@ export function mountApp(root, host, engine) {
     if (!S.part && !S.loading) {
       return `<div class="ncc-drop" data-drop>
         <div class="ncc-drop-icon">${ICONS.upload}</div>
-        <h2>Drop a STEP, STL or 3MF file here</h2>
-        <p>Export your part from Fusion, Onshape, FreeCAD or SolidWorks as <strong>.step</strong>, or open a mesh: <strong>.stl</strong> or <strong>.3mf</strong> (from a 3D printing site or slicer). Millimetres or inches both work.</p>
-        <label class="ncc-btn" style="display: inline-flex; align-items: center; gap: 8px">Open file<input type="file" accept=".step,.stp,.stl,.3mf,.STEP,.STP,.STL,.3MF" data-file hidden></label>
+        <h2>Drop a 3D part or a drawing here</h2>
+        <p>A 3D part: export it from Fusion, Onshape, FreeCAD or SolidWorks as <strong>.step</strong>, or open a mesh: <strong>.stl</strong> or <strong>.3mf</strong>. A drawing: <strong>.svg</strong> or <strong>.dxf</strong> (from Inkscape, Illustrator, LibreCAD or your CAD's sketch export), and the tool traces its lines.</p>
+        <label class="ncc-btn" style="display: inline-flex; align-items: center; gap: 8px">Open file<input type="file" accept="${FILES}" data-file hidden></label>
         ${S.error ? `<div class="ncc-hint bad" style="max-width: 520px">${ICONS.warn}<span>${esc(S.error)}</span></div>` : ''}
         ${recentList().length ? `<div class="ncc-recent"><div class="ncc-recent-h">Recent parts <span>kept in this browser</span></div>
           ${recentList().map((r) => `<div class="ncc-recent-row"><button class="ncc-recent-open" type="button" data-recent-open="${esc(r.key)}"><span class="ncc-file-name">${esc(r.name)}</span><span class="ncc-file-sub">${when(r.savedAt)}</span></button><button class="ncc-recent-x" type="button" data-forget="${esc(r.key)}" aria-label="Forget ${esc(r.name)}" title="Forget">${ICONS.close}</button></div>`).join('')}</div>` : ''}
@@ -440,6 +479,7 @@ export function mountApp(root, host, engine) {
       </div>`;
     }
     const a = S.analysis;
+    if (S.drawing) return stepDrawing();
     return `
       <div class="ncc-card ncc-viewcard ncc-grow">
         <div class="ncc-file">
@@ -450,7 +490,7 @@ export function mountApp(root, host, engine) {
           </div>
           <div style="display: flex; gap: 8px; align-items: center">
           ${recentList().length ? `<select class="ncc-select ncc-recent-pick" data-recent aria-label="Recent parts" ${S.loading ? 'disabled' : ''}><option value="">Recent parts…</option>${recentList().map((r) => `<option value="${esc(r.key)}">${esc(r.name)} · ${when(r.savedAt)}</option>`).join('')}</select>` : ''}
-          <label class="ncc-btn muted" style="white-space: nowrap">Open another file<input type="file" accept=".step,.stp,.stl,.3mf,.STEP,.STP,.STL,.3MF" data-file hidden></label>
+          <label class="ncc-btn muted" style="white-space: nowrap">Open another file<input type="file" accept="${FILES}" data-file hidden></label>
           </div>
         </div>
         <div data-viewer></div>
@@ -470,6 +510,37 @@ export function mountApp(root, host, engine) {
       </div>`;
   }
 
+  // Step 1 for a drawing: its lines on a board, its size, what was found
+  function stepDrawing() {
+    const a = S.analysis, p = S.drawing.paths, closed = p.filter((x) => x.closed).length;
+    const row = (text) => `<div class="ncc-row"><span style="display: flex; align-items: center; gap: 8px"><span class="ncc-swatch" style="background: ${OP_COLORS.trace}"></span>${esc(text)}</span><span class="ncc-ok">✓</span></div>`;
+    const notes = (S.plan?.warnings || []).map((x) => `<div class="ncc-hint ${x.kind === 'notool' ? 'bad' : ''}">${x.kind === 'notool' ? ICONS.warn : ICONS.info}<span>${esc(x.text)}</span></div>`).join('');
+    return `
+      <div class="ncc-card ncc-viewcard ncc-grow">
+        <div class="ncc-file">
+          <div style="display: flex; align-items: center; gap: 12px; min-width: 0">
+            <div class="ncc-drop-icon" style="width: 38px; height: 38px; border-radius: 10px">${ICONS.trace}</div>
+            <div style="min-width: 0"><div class="ncc-file-name">${esc(S.fileName)}</div>
+            <div class="ncc-file-sub ncc-mono">${n(a.size[0])} × ${L(a.size[1])}</div></div>
+          </div>
+          <div style="display: flex; gap: 8px; align-items: center">
+          ${recentList().length ? `<select class="ncc-select ncc-recent-pick" data-recent aria-label="Recent parts" ${S.loading ? 'disabled' : ''}><option value="">Recent parts…</option>${recentList().map((r) => `<option value="${esc(r.key)}">${esc(r.name)} · ${when(r.savedAt)}</option>`).join('')}</select>` : ''}
+          <label class="ncc-btn muted" style="white-space: nowrap">Open another file<input type="file" accept="${FILES}" data-file hidden></label>
+          </div>
+        </div>
+        <div data-viewer></div>
+      </div>
+      <div class="ncc-col ncc-side">
+        ${sizeCard()}
+        <div class="ncc-card"><div class="ncc-label">Found in this drawing</div><div class="ncc-found">
+          ${row(`${p.length.toLocaleString()} line${p.length > 1 ? 's' : ''}, ${L(a.length, S.units === 'in' ? 1 : 0)} in all`)}
+          ${closed ? row(`${closed.toLocaleString()} closed shape${closed > 1 ? 's' : ''}`) : ''}
+        </div></div>
+        ${notes}
+        <div class="ncc-hint">${ICONS.info}<span>The tool follows each line, centred on it: good for engraving, V-carving along a line, scoring and pen drawings. Filling shapes and cutting them out aren’t done from a drawing yet.</span></div>
+      </div>`;
+  }
+
   // The part's size in the file's X, Y, Z: typed in, together or each alone
   function sizeCard() {
     if (!S.fileSize || !S.analysis) return '';
@@ -483,12 +554,13 @@ export function mountApp(root, host, engine) {
     const same = even && Math.abs(K[0] - K[4]) < 1e-9 && Math.abs(K[0] - K[8]) < 1e-9;
     const scaled = !(same && Math.abs(K[0] - 1) < 1e-9);
     // An STL has no unit: a whole part under about 12 across was likely drawn in inches
-    const inches = S.meshKind === 'stl' && !scaled && Math.max(...S.fileSize) < 12;
+    const inches = !scaled && (S.meshKind === 'stl' ? Math.max(...S.fileSize) < 12 : S.meshKind === 'dxf' && S.unitless);
+    const axes = S.drawing ? ['X', 'Y'] : ['X', 'Y', 'Z'];
     return `<div class="ncc-card">
         ${toggleRow('lock', 'Keep the proportions', !scaled ? 'As in the file' : same ? `Scaled to ${pct[0]}` : even ? `Scaled ${pct.join(' \u00d7 ')}` : 'Stretched', S.lock)}
-        <div class="ncc-fields">${['X', 'Y', 'Z'].map((a, k) => `<div class="ncc-field"><label for="ncc-size${k}">${a} (${S.units})</label><input id="ncc-size${k}" class="ncc-input ncc-mono" type="text" data-unit="length" data-min="0" autocomplete="off" spellcheck="false" data-size="${k}" value="${val(k)}"></div>`).join('')}</div>
-        <div class="ncc-row-sub">The part as it sits now, side up chosen: Z is its height.${scaled ? ' <button type="button" class="ncc-link" data-scale="reset">Back to the file\u2019s size</button>' : ''}</div>
-        ${inches ? `<div class="ncc-hint">${ICONS.info}<span>Only ${n(Math.max(...S.fileSize))} across: STL files have no unit, so this may have been drawn in inches. <button type="button" class="ncc-link" data-scale="inch">Make it inches (\u00d7 25.4)</button></span></div>` : ''}
+        <div class="ncc-fields ncc-size">${axes.map((a, k) => `<div class="ncc-field"><label for="ncc-size${k}">${a} (${S.units})</label><input id="ncc-size${k}" class="ncc-input ncc-mono" type="text" data-unit="length" data-min="0" autocomplete="off" spellcheck="false" data-size="${k}" value="${val(k)}"></div>`).join('')}</div>
+        <div class="ncc-row-sub">${S.drawing ? 'The drawing as it sits now, edge to edge.' : 'The part as it sits now, side up chosen: Z is its height.'}${scaled ? ' <button type="button" class="ncc-link" data-scale="reset">Back to the file\u2019s size</button>' : ''}</div>
+        ${inches ? `<div class="ncc-hint">${ICONS.info}<span>${S.meshKind === 'dxf' ? 'This DXF doesn’t say its unit, so it is read as millimetres.' : `Only ${n(Math.max(...S.fileSize))} across: STL files have no unit, so this may have been drawn in inches.`} <button type="button" class="ncc-link" data-scale="inch">Make it inches (\u00d7 25.4)</button></span></div>` : ''}
       </div>`;
   }
 
@@ -530,6 +602,7 @@ export function mountApp(root, host, engine) {
   }
 
   function modelOverlay() {
+    if (S.drawing) return '<div class="ncc-overlay bl"><span class="ncc-chip">Drag to rotate</span><span class="ncc-chip">Scroll to zoom</span></div>';
     if (!S.plan) return '';
     const kinds = [...new Set(S.plan.ops.filter((o) => o.kind !== 'face' && o.kind !== 'corners' && o.kind !== 'finish3d' && o.kind !== 'rest3d' && o.id !== 'chamfer').map((o) => o.kind))];
     const label = { pocket: 'Pockets', hole: 'Holes', drill: 'Holes', step: 'Steps', cutout: 'Outline', rough3d: '3D surface', chamfer: 'Chamfers', thread: 'Threads' };
@@ -537,12 +610,15 @@ export function mountApp(root, host, engine) {
       <div class="ncc-overlay bl"><span class="ncc-chip">Drag to rotate</span><span class="ncc-chip">Scroll to zoom</span><span class="ncc-chip">Click a face to put it on top</span></div>`;
   }
 
+  // The drawing's lines on top of its board
+  const drawingLines = (opacity = 1) => [{ lines: S.drawing.paths, z: S.analysis.size[2] + 0.05, color: OP_COLORS.trace, opacity }];
+
   let shownPart = null;
   function showPartView() {
     if (!S.part) return;
     shownResult = null; shownZero = null;
     const key = S.part.positions;
-    const overlays = (S.plan?.ops || []).filter((o) => o.kind !== 'face' && o.kind !== 'corners').flatMap((o) => {
+    const overlays = S.drawing ? drawingLines() : (S.plan?.ops || []).filter((o) => o.kind !== 'face' && o.kind !== 'corners').flatMap((o) => {
       if (o.kind === 'cutout') return [{ loops: o.region, z: o.zTop + 0.05, color: OP_COLORS.cutout, dashed: true }];
       if (o.kind === 'chamfer') return o.id === 'chamfer' ? [] : o.show.map((v) => ({ loops: v.loops, z: v.z + 0.05, color: OP_COLORS.chamfer }));
       if (o.centers && !o.region) return [{ loops: o.centers.map((c) => circle(c)), z: o.zTop + 0.05, color: OP_COLORS[o.kind] }];
@@ -552,7 +628,7 @@ export function mountApp(root, host, engine) {
     viewer.showPart(S.part, overlays);
     shownPart = key;
     viewer.onFrame = null;
-    viewer.onPick = async (n) => {
+    viewer.onPick = S.drawing ? null : async (n) => {
       if (S.loading) return;
       const back = S.up;
       try {
@@ -570,21 +646,22 @@ export function mountApp(root, host, engine) {
   function stepStock() {
     const j = S.job, st = S.plan?.stock || N.stockBox(S.analysis, j);
     const mats = Object.entries(N.MATERIALS).map(([k, m]) => `<button class="ncc-pick ncc-mat ${j.material === k ? 'sel' : ''}" type="button" data-material="${k}"><span class="ncc-mat-swatch" style="background: ${STOCK_COLORS[k]}"></span>${esc(m.name)}<small>${esc(m.note)}</small></button>`).join('');
-    const field = (key, label, value) => `<div class="ncc-field"><label for="ncc-${key}">${label}</label><input id="ncc-${key}" class="ncc-input ncc-mono" type="text" data-unit="length" data-min="0" autocomplete="off" spellcheck="false" data-stock="${key}" value="${fmt(value)}" ${j.stock.fit ? 'disabled' : ''}></div>`;
+    const field = (key, label, value) => `<div class="ncc-field"><label for="ncc-${key}">${label}</label><input id="ncc-${key}" class="ncc-input ncc-mono" type="text" data-unit="length" data-min="0" autocomplete="off" spellcheck="false" data-stock="${key}" value="${fmt(value)}" ${j.stock.fit && !(S.drawing && key === 'thickness') ? 'disabled' : ''}></div>`;
     // Two even columns: what the stock is on the left, where zero is on the right
     return `
       <div class="ncc-col ncc-half">
         <div class="ncc-card ncc-mat-card"><div class="ncc-label">Material</div><div class="ncc-picks ncc-mats">${mats}</div></div>
         <div class="ncc-card">
-          ${toggleRow('fit', 'Size the stock to the part', `Adds ${L(j.stock.margin)} on every side and ${L(j.stock.extraTop)} on top`, j.stock.fit)}
+          ${S.drawing ? toggleRow('fit', 'Size the stock to the drawing', j.stock.fit ? 'Zero is on the drawing’s own edges. Set how thick the material is.' : 'The drawing sits in the middle of the stock.', j.stock.fit)
+    : toggleRow('fit', 'Size the stock to the part', `Adds ${L(j.stock.margin)} on every side and ${L(j.stock.extraTop)} on top`, j.stock.fit)}
           <div class="ncc-fields">${field('width', `Width X (${S.units})`, st.width)}${field('depth', `Depth Y (${S.units})`, st.depth)}${field('thickness', `Thickness Z (${S.units})`, st.thickness)}</div>
         </div>
-        <div class="ncc-card">
+        ${S.drawing ? '' : `<div class="ncc-card">
           ${toggleRow('tabs', 'Leave tabs to hold the part', j.tabs.enabled ? `${n(tabSize().height)} \u00d7 ${L(tabSize().length)}, so the part stays put until you cut it free` : 'The part comes loose at the end', j.tabs.enabled)}
           ${j.tabs.enabled ? `<div class="ncc-row"><span class="ncc-row-title" style="font-weight: 500">Number of tabs</span><input class="ncc-input ncc-mono" type="text" inputmode="numeric" autocomplete="off" data-tabcount aria-label="Number of tabs" value="${j.tabs.count}"></div>
           ${tabStepper('height', 'Tab thickness')}
           ${tabStepper('length', 'Tab length')}` : ''}
-        </div>
+        </div>`}
       </div>
       <div class="ncc-col ncc-half">
         <div class="ncc-card ncc-zero-card"><div class="ncc-label">Where is zero?</div>${zeroPicker(st)}
@@ -615,7 +692,7 @@ export function mountApp(root, host, engine) {
   // The zero picker is the 3D view (showZeroView); this is its slot
   function zeroPicker(st) {
     return `<div class="ncc-zero"><div data-viewer></div></div>
-      <div class="ncc-row-sub ncc-mono" style="text-align: center; margin: 0">${n(st.width)} \u00d7 ${n(st.depth)} \u00d7 ${L(st.thickness)} stock \u00b7 tap a point for zero, an arrow to turn the part</div>`;
+      <div class="ncc-row-sub ncc-mono" style="text-align: center; margin: 0">${n(st.width)} \u00d7 ${n(st.depth)} \u00d7 ${L(st.thickness)} stock \u00b7 tap a point for zero, an arrow to turn the ${S.drawing ? 'drawing' : 'part'}</div>`;
   }
 
   let shownZero = null;
@@ -624,9 +701,11 @@ export function mountApp(root, host, engine) {
     const points = N.ZERO_POINTS.map((key) => ({ key, ...N.zeroPoint(st, { xy: key, z: 'top' }) }));
     const accent = getComputedStyle(root).getPropertyValue('--color-accent').trim() || '#4c6ef5';
     // Same stock: keep the camera where the operator turned it
-    const key = `${S.part?.positions?.length}|${st.width}|${st.depth}|${st.thickness}`;
+    const key = `${S.part?.positions?.length}|${st.width}|${st.depth}|${st.thickness}|${S.drawing ? S.drawing.paths.length : ''}`;
     viewer.keepCamera = shownZero === key;
-    viewer.showZero({ stock: st, part: S.part, points, selected: S.job.zero.xy, zFace: S.job.zero.z, color: STOCK_COLORS[S.job.material], accent });
+    // A drawing: its lines on the stock's top, no board inside the stock
+    viewer.showZero({ stock: st, part: S.drawing ? null : S.part, points, selected: S.job.zero.xy, zFace: S.job.zero.z, color: STOCK_COLORS[S.job.material], accent });
+    if (S.drawing) viewer.addLines(S.drawing.paths, st.top + 0.05, OP_COLORS.trace);
     shownZero = key;
     shownPart = null; shownResult = null;
     viewer.onPick = null;
@@ -661,7 +740,8 @@ export function mountApp(root, host, engine) {
     const pair = `<div class="ncc-pair">
           <div class="ncc-card"><div class="ncc-label">Finish</div>
             <div class="ncc-seg" role="group" aria-label="Finish">${Object.entries(N.FINISHES).map(([k, v]) => `<button type="button" class="${S.job.finish === k ? 'sel' : ''}" data-finish="${k}">${v.name}</button>`).join('')}</div>
-            <div class="ncc-row-sub">${p.ops.some((o) => o.kind === 'finish3d') ? `3D: passes spaced for ${L(N.RIDGE_3D[S.job.finish], S.units === 'in' ? 4 : 2)} ridges${S.job.finish === 'fast' ? '; flat walls without a finishing pass' : ''}.` : ''} ${{ fast: 'Bigger steps, no finishing pass.', balanced: `Leaves ${L(0.2, S.units === 'in' ? 3 : 1)} on the walls, then a clean finishing pass.`, smooth: 'Lighter steps and a finishing pass, for the best walls.' }[S.job.finish]}</div>
+            <div class="ncc-row-sub">${S.drawing ? { fast: 'A faster feed and deeper passes.', balanced: 'The feed and depth per pass for this material.', smooth: 'A slower feed and lighter passes, for cleaner lines.' }[S.job.finish] : ''}</div>
+            <div class="ncc-row-sub" ${S.drawing ? 'hidden' : ''}>${p.ops.some((o) => o.kind === 'finish3d') ? `3D: passes spaced for ${L(N.RIDGE_3D[S.job.finish], S.units === 'in' ? 4 : 2)} ridges${S.job.finish === 'fast' ? '; flat walls without a finishing pass' : ''}.` : ''} ${{ fast: 'Bigger steps, no finishing pass.', balanced: `Leaves ${L(0.2, S.units === 'in' ? 3 : 1)} on the walls, then a clean finishing pass.`, smooth: 'Lighter steps and a finishing pass, for the best walls.' }[S.job.finish]}</div>
             ${f ? `<div class="ncc-mono ncc-row-sub" style="line-height: 1.6">${esc(mainOp.tool.name)}<br>${esc(N.MATERIALS[S.job.material].name)} \u00b7 ${f.rpm.toLocaleString()} RPM<br>${S.units === 'in' ? `${n(f.feed, 1)} in/min` : `${f.feed.toLocaleString()} mm/min`} \u00b7 ${L(f.stepdown, S.units === 'in' ? 3 : 2)} per pass</div>` : ''}
           </div>
           <div class="ncc-card"><div class="ncc-label">Tools for this job</div>
@@ -672,10 +752,41 @@ export function mountApp(root, host, engine) {
     // Landscape: list | drawing over Finish + Tools. Portrait: the drawing
     // stays on top and only the list (Finish + Tools at its end) scrolls.
     return `<div class="ncc-plan">
-        <div class="ncc-plan-list" data-keep-scroll="ops">${threeD()}<div class="ncc-ops">${rows}</div>${chamferCard()}${pilotCard()}${planHints(false)}<div class="ncc-plan-pair-in">${pair}</div></div>
+        <div class="ncc-plan-list" data-keep-scroll="ops">${S.drawing ? `<div class="ncc-ops">${rows}</div>${depthCard()}` : `${threeD()}<div class="ncc-ops">${rows}</div>${chamferCard()}${pilotCard()}`}${planHints(false)}<div class="ncc-plan-pair-in">${pair}</div></div>
         <div class="ncc-card ncc-viewcard ncc-plan-view"><div data-viewer></div></div>
         <div class="ncc-plan-pair">${pair}</div>
       </div>`;
+  }
+
+  // How deep the lines go (a drawing)
+  function depthCard() {
+    const depth = S.job.trace?.depth > 0 ? S.job.trace.depth : N.TRACE.depth;
+    const op = S.plan.ops.find((o) => o.kind === 'trace');
+    const still = op && !N.spins(op.tool);
+    const sub = !op ? '' : still ? `${op.tool.name} doesn’t spin: it is pressed this far below the top, no further than its Max plunge in the Tool Library.`
+      : op.tool.kind === 'vbit' || op.tool.kind === 'chamfer' ? `With ${op.tool.name} the lines come out ${L(N.traceWidth(op.tool, op.zTop - op.zBottom), S.units === 'in' ? 3 : 1)} wide: deeper is wider.`
+        : `The lines come out ${L(N.traceWidth(op.tool, op.zTop - op.zBottom), S.units === 'in' ? 3 : 1)} wide, the bit’s own width.`;
+    // Speeds and feeds: ncCAM's for the material and the bit, or (Manual) typed
+    const rate = (v) => (S.units === 'in' ? `${n(v, 1)} in/min` : `${Math.round(v).toLocaleString()} mm/min`);
+    const perMin = (v) => String(S.units === 'in' ? Math.round((v / N.units.INCH) * 10) / 10 : Math.round(v));
+    const manual = !!S.job.trace?.manual, f = op?.feeds, sg = op?.suggested;
+    const line = (v) => [rate(v.feed), `plunge ${rate(v.plunge)}`, ...(still ? [] : [`${L(v.stepdown, S.units === 'in' ? 3 : 2)} per pass`, `${Math.round(v.rpm).toLocaleString()} RPM`])].join(' \u00b7 ');
+    const input = (id, label, attrs, value) => `<div class="ncc-field"><label for="ncc-${id}">${label}</label><input id="ncc-${id}" class="ncc-input ncc-mono" type="text" autocomplete="off" spellcheck="false" ${attrs} value="${value}"></div>`;
+    const differs = manual && sg && (f.feed !== sg.feed || f.plunge !== sg.plunge || f.rpm !== sg.rpm || (!still && Math.abs(f.stepdown - sg.stepdown) > 1e-6));
+    return `<div class="ncc-card" style="margin-top: 10px">
+        <div class="ncc-fields ncc-size">${input('depth', `Depth (${S.units})`, 'data-unit="length" data-min="0" data-trace-depth', fmt(depth))}</div>
+        <div class="ncc-row-sub">${esc(sub)}</div>
+      </div>
+      ${op ? `<div class="ncc-card" style="margin-top: 10px">
+        ${toggleRow('manual', 'Manual speeds and feeds', manual ? `ncCAM suggests ${line(sg)}` : `From ${N.MATERIALS[S.job.material].name} and ${op.tool.name}: ${line(sg)}`, manual)}
+        ${manual ? `<div class="ncc-fields ncc-size">
+          ${input('feed', `Feed (${S.units}/min)`, 'data-unit="feed" data-min="0" data-trace-set="feed"', perMin(f.feed))}
+          ${input('plunge', `Plunge (${S.units}/min)`, 'data-unit="feed" data-min="0" data-trace-set="plunge"', perMin(f.plunge))}
+          ${still ? '' : input('stepdown', `Depth per pass (${S.units})`, 'data-unit="length" data-min="0" data-trace-set="stepdown"', fmt(Math.min(f.stepdown, op.zTop - op.zBottom)))}
+          ${still ? '' : input('rpm', 'Spindle (RPM)', 'inputmode="numeric" data-trace-rpm', Math.round(f.rpm))}
+        </div>
+        <div class="ncc-row-sub">Kept within your machine\u2019s limits${S.limits.maxFeed ? ` (max rate ${rate(S.limits.maxFeed)}${S.limits.maxRpm ? `, spindle ${Math.round(S.limits.maxRpm).toLocaleString()} RPM` : ''})` : ''}.${differs ? ' <button type="button" class="ncc-link" data-trace-reset>Back to ncCAM\u2019s values</button>' : ''}</div>` : ''}
+      </div>` : ''}`;
   }
 
   // Drill pilot holes when it's faster: shown when the part has holes and
@@ -718,7 +829,7 @@ export function mountApp(root, host, engine) {
   // stands out, the rest fade.
   function showOpsView() {
     const ops = (S.plan?.ops || []).filter((o) => o.enabled && o.kind !== 'face');
-    const overlays = ops.flatMap((o) => {
+    const overlays = S.drawing ? (ops.length ? drawingLines() : drawingLines(0.25)) : ops.flatMap((o) => {
       const dim = S.focusOp && S.focusOp !== o.id;
       if (o.kind === 'chamfer') return o.show.map((v) => ({ loops: v.loops, z: v.z + 0.05, color: OP_COLORS.chamfer, opacity: dim ? 0.2 : 1, top: v.z }));
       const loops = o.region || (o.centers || []).map((c) => circle(c));
@@ -732,6 +843,7 @@ export function mountApp(root, host, engine) {
   }
 
   function toolChoices(o) {
+    if (o.kind === 'trace') return N.traceTools(S.tools);
     const kinds = o.kind === 'drill' ? ['drill'] : o.kind === 'face' ? ['surfacing', 'flat'] : o.kind === 'finish3d' ? ['ball', 'bullnose', 'flat'] : o.kind === 'chamfer' ? ['vbit', 'chamfer'] : o.kind === 'thread' ? ['threadmill'] : ['flat'];
     const list = S.tools.filter((t) => kinds.includes(t.kind) && (o.angle == null || Math.abs(t.angle / 2 - o.angle) <= 1.5)).sort((a, b) => b.diameter - a.diameter);
     return list.some((t) => t.id === o.tool.id) ? list : [o.tool, ...list];
@@ -763,7 +875,7 @@ export function mountApp(root, host, engine) {
       </div>`;
   }
 
-  const programName = () => `${(S.fileName || 'part').replace(/\.(step|stp|stl|3mf)$/i, '')}.nc`;
+  const programName = () => `${(S.fileName || 'part').replace(/\.(step|stp|stl|3mf|svg|dxf)$/i, '')}.nc`;
 
   function checks() {
     const c = S.simChecks;
@@ -794,7 +906,7 @@ export function mountApp(root, host, engine) {
   function previewOverlay() {
     return `<div class="ncc-overlay tr">
       <button class="ncc-chip ${viewer.paths?.visible !== false && S.showPaths ? 'on' : ''}" type="button" data-act="paths">Toolpaths</button>
-      <button class="ncc-chip ${S.showPart ? 'on' : ''}" type="button" data-act="ghost">Part</button>
+      ${S.drawing ? '' : `<button class="ncc-chip ${S.showPart ? 'on' : ''}" type="button" data-act="ghost">Part</button>`}
     </div>`;
   }
 
@@ -834,7 +946,7 @@ export function mountApp(root, host, engine) {
     PLAY.total = t;
     PLAY.opIndexAt = (time) => { const i = Math.min(n - 1, lowerBound(PLAY.cum, time)); return ops.indexOf(p.ops[PLAY.opOf[i]]); };
     PLAY.t = 0; PLAY.i = 1; PLAY.cursor = null; PLAY.toolOp = -1; PLAY.snaps = []; PLAY.goal = null; PLAY.cutT = 0;
-    viewer.showStock(PLAY.hm, STOCK_COLORS[p.job.material] || STOCK_COLORS.mdf, S.part);
+    viewer.showStock(PLAY.hm, STOCK_COLORS[p.job.material] || STOCK_COLORS.mdf, S.drawing ? null : S.part);
     // Fit the stock and everywhere a cutting edge goes (a facing bit runs
     // well past a small part's edges), so the bit never fills the view
     {
@@ -1065,6 +1177,8 @@ export function mountApp(root, host, engine) {
       if (!S.job.stock.fit && st) Object.assign(S.job.stock, { width: st.width, depth: st.depth, thickness: st.thickness });
       return changed();
     }
+    if (d.traceReset !== undefined) { S.job.trace = { depth: S.job.trace?.depth, manual: true }; return changed(); }
+    if (d.toggle === 'manual') { S.job.trace = { ...S.job.trace, manual: !S.job.trace?.manual }; return changed(); }
     if (d.toggle === 'lock') { S.lock = !S.lock; remember(); return render(); }
     if (d.scale === 'reset') return rescale({ scale: [1, 1, 1] });
     if (d.scale === 'inch') return rescale({ scale: [N.units.INCH, N.units.INCH, N.units.INCH] });
@@ -1155,6 +1269,21 @@ export function mountApp(root, host, engine) {
       const f = v / S.analysis.size[k];
       if (Math.abs(f - 1) < 1e-9) return render();
       return rescale({ by: S.lock ? [f, f, f] : [0, 1, 2].map((i) => (i === k ? f : 1)) });
+    }
+    if (t.dataset.traceSet) {
+      const v = textToMm(t.value, imperial(), t.dataset.traceSet === 'stepdown' ? 'length' : 'feed');
+      if (v > 0) S.job.trace = { ...S.job.trace, [t.dataset.traceSet]: t.dataset.traceSet === 'stepdown' ? v : Math.round(v) };
+      return changed();
+    }
+    if (t.dataset.traceRpm !== undefined) {
+      const v = Math.round(parseFloat(t.value.replace(',', '.')));
+      if (v > 0) S.job.trace = { ...S.job.trace, rpm: v };
+      return changed();
+    }
+    if (t.hasAttribute('data-trace-depth')) {
+      const v = mmOf(t);
+      if (v) S.job.trace = { ...S.job.trace, depth: Math.max(N.TRACE.min, Math.min(N.TRACE.max, v)) };
+      return changed();
     }
     if (t.dataset.stock) {
       const v = mmOf(t);

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="160mm" height="90mm" viewBox="0 0 160 90">
+  <defs><path id="leaf" d="M0 0c6-10 18-10 24 0c-6 10-18 10-24 0zM0 0h24"/></defs>
+  <rect x="5" y="5" width="150" height="80" rx="10" fill="none" stroke="#000"/>
+  <rect x="10" y="10" width="140" height="70" rx="6" fill="none" stroke="#000"/>
+  <g fill="none" stroke="#000">
+    <path d="M30 60V30l12 18 12-18v30M64 60V30h16M64 45h12M64 60h16M90 30v30h16M114 30v30h16"/>
+    <circle cx="140" cy="20" r="4"/><circle cx="20" cy="20" r="4"/><circle cx="20" cy="70" r="4"/><circle cx="140" cy="70" r="4"/>
+    <use xlink:href="#leaf" x="34" y="70"/>
+    <use xlink:href="#leaf" transform="translate(126 70) scale(-1 1)"/>
+    <path d="M62 70q8-8 16 0t16 0"/>
+  </g>
+</svg>

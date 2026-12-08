@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { toolProfile } from '../core/tools.js';
 
-export const OP_COLORS = { face: '#93a2b4', pocket: '#1abc9c', hole: '#4ea1ff', drill: '#4ea1ff', step: '#2ecc71', corners: '#48d1b4', cutout: '#a78bfa', rough3d: '#f5a524', rest3d: '#e3c341', finish3d: '#ff7a59', chamfer: '#f472b6', thread: '#c084fc' };
+export const OP_COLORS = { face: '#93a2b4', pocket: '#1abc9c', hole: '#4ea1ff', drill: '#4ea1ff', step: '#2ecc71', corners: '#48d1b4', cutout: '#a78bfa', rough3d: '#f5a524', rest3d: '#e3c341', finish3d: '#ff7a59', chamfer: '#f472b6', thread: '#c084fc', trace: '#f5a524' };
 
 export const STOCK_COLORS = {
   softwood: '#d8b38a', hardwood: '#9c6b45', mdf: '#b59672', hdpe: '#eceee8', acrylic: '#d9e2ea', polycarbonate: '#dce4e0', plastic: '#d9e2ea', aluminum: '#b9c1c9', foam: '#c7b8a5',
@@ -180,10 +180,25 @@ export class Viewer {
     this.pickMesh = m;
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(g, 25), new THREE.LineBasicMaterial({ color: 0x2b3a4c, transparent: true, opacity: 0.55 }));
     this.content.add(edges);
-    for (const o of overlays) this.addLoops(o.loops, o.z, o.color, o.dashed, o.opacity);
+    for (const o of overlays) { if (o.lines) this.addLines(o.lines, o.z, o.color, o.opacity); else this.addLoops(o.loops, o.z, o.color, o.dashed, o.opacity); }
     g.computeBoundingBox();
     const b = g.boundingBox;
     if (!this.keepCamera) this.frame(b.min.toArray(), b.max.toArray());
+  }
+
+  // A drawing's lines (open or closed), all in one object: a drawing can
+  // have thousands
+  addLines(paths, z, color, opacity = 0.95) {
+    const arr = [];
+    for (const p of paths) {
+      const n = p.pts.length + (p.closed ? 1 : 0);
+      for (let i = 1; i < n; i++) { const a = p.pts[i - 1], b = p.pts[i % p.pts.length]; arr.push(a[0], a[1], z, b[0], b[1], z); }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
+    const line = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthTest: false }));
+    line.renderOrder = 6;
+    this.content.add(line);
   }
 
   addLoops(loops, z, color, dashed, opacity = 0.95) {
@@ -378,6 +393,7 @@ export class Viewer {
     throughHoles(underMat, hm.bottom, true);
     this.content.add(new THREE.Mesh(g, underMat));
 
+    this.partGhost = null;
     if (part) {
       const pg = new THREE.BufferGeometry();
       pg.setAttribute('position', new THREE.BufferAttribute(part.positions, 3));

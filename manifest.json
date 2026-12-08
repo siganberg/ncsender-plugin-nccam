@@ -1,11 +1,11 @@
 {
   "id": "com.ncsender.nccam",
   "name": "ncCAM",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "minAppVersion": "2.0.88",
   "configUi": "config.html",
   "author": "ncSender",
-  "description": "Turns a 3D part (STEP, STL or 3MF) into G-code: finds the pockets, holes, steps, threads, chamfers and outline, picks end mills, drills, thread mills and V-bits from your Tool Library, and sets speeds and feeds for the material. 2.5D parts cut from the top; curved 3D parts get roughing and ball-end finishing. Resize the part, preview the cut as material is removed, then load it into ncSender or save it to File Manager.",
+  "description": "Turns a 3D part (STEP, STL or 3MF) into G-code: finds the pockets, holes, steps, threads, chamfers and outline, picks end mills, drills, thread mills and V-bits from your Tool Library, and sets speeds and feeds for the material. 2.5D parts cut from the top; curved 3D parts get roughing and ball-end finishing. Or open a drawing (SVG or DXF) and the tool traces its lines to the depth you set. Resize the part, preview the cut as material is removed, then load it into ncSender or save it to File Manager.",
   "category": "gcode-generator",
   "repository": "https://github.com/siganberg/ncsender-plugin-nccam",
   "icon": "logo.png",

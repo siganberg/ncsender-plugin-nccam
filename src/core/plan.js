@@ -30,6 +30,19 @@ export const RIDGE_3D = { fast: 0.1, balanced: 0.05, smooth: 0.02 };
 export const ZERO_POINTS = ['back-left', 'back-center', 'back-right', 'left-center', 'center', 'right-center', 'front-left', 'front-center', 'front-right'];
 
 export function defaultJob(analysis) {
+  // A drawing: the stock is the drawing's size (zero on its corner) and as
+  // thick as the user says; nothing is cut out, so no tabs
+  if (analysis.drawing) {
+    return {
+      material: 'mdf', finish: 'balanced',
+      stock: { fit: true, margin: 0, extraTop: 0, width: analysis.size[0], depth: analysis.size[1], thickness: analysis.size[2] || 12 },
+      zero: { xy: 'front-left', z: 'top' },
+      tabs: { enabled: false, count: 4, ...tabDefaults('mdf') },
+      trace: { depth: 1 },
+      throughDepth: 0.3,
+      disabled: {}, toolOverride: {},
+    };
+  }
   return {
     material: 'mdf', finish: 'balanced',
     stock: { fit: true, margin: 2, extraTop: 1, width: analysis.size[0] + 4, depth: analysis.size[1] + 4, thickness: analysis.size[2] + 1 },
@@ -47,7 +60,8 @@ export function stockBox(analysis, job) {
   const s = job.stock;
   const W = s.fit ? w + 2 * s.margin : Math.max(w, s.width);
   const D = s.fit ? d + 2 * s.margin : Math.max(d, s.depth);
-  const T = s.fit ? h + s.extraTop : Math.max(h, s.thickness);
+  // A drawing has no height: the stock is as thick as the user says
+  const T = analysis.drawing ? Math.max(0.1, s.thickness || h) : s.fit ? h + s.extraTop : Math.max(h, s.thickness);
   return { minX: (w - W) / 2, minY: (d - D) / 2, maxX: (w + W) / 2, maxY: (d + D) / 2, bottom: 0, top: T, width: W, depth: D, thickness: T };
 }
 

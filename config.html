@@ -123,7 +123,9 @@
   /* - value + frames: the field keeps room for its digits */
   .nc-step { min-width: 0; }
   .ncc-row > .nc-step { width: 168px; flex: none; }
-  .nc-step input.ncc-input { min-width: 0; flex: 1 1 0; text-align: center; }
+  .nc-step input.ncc-input { min-width: 0; flex: 1 1 0; text-align: center; padding-left: 2px !important; padding-right: 2px !important; }
+  /* The size fields in the narrow side column: as many across as fit whole */
+  .ncc-fields.ncc-size { grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); }
   /* A button that reads as a link (ncSender's dialog styles win without !important) */
   .ncc-link { background: none !important; border: 0 !important; padding: 0 !important; margin: 0 !important; color: var(--color-accent) !important; font: inherit !important; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
   .ncc-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -266,7 +268,7 @@
 <script>
 (function () {
   var PORT = __SERVER_PORT__;
-  var BUILD = '0.1.12-mxc12ef9';
+  var BUILD = '0.1.13-mxe8bfrg';
   var base = window.ncSender && typeof window.ncSender.getApiBaseUrl === 'function' ? window.ncSender.getApiBaseUrl(PORT) : '';
   var file = function (name) { return base + '/api/plugins/com.ncsender.nccam/icon?file=' + encodeURIComponent(name); };
   var root = document.getElementById('ncc-root');
